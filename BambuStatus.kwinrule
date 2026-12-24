@@ -1,0 +1,7 @@
+[BambuStatus]
+Description=BambuStatus
+above=true
+aboverule=3
+wmclass=(?i)^de[.]bambustatus[.]monitor$
+wmclassmatch=3
+wmclasscomplete=false

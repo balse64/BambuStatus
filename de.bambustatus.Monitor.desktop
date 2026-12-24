@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=BambuStatus
+Comment=Monitor Bambu Lab printers
+Comment[de]=Druckstatus von Bambu-Lab-Druckern anzeigen
+Exec=bambustatus
+Icon=de.bambustatus.Monitor
+Terminal=false
+Categories=Utility;
+StartupNotify=true
+X-GNOME-UsesNotifications=true
+Actions=Minimized;
+
+[Desktop Action Minimized]
+Name=Start minimized
+Name[de]=Minimiert starten
+Exec=bambustatus --minimized

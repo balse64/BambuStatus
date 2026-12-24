@@ -1,0 +1,16 @@
+[package]
+name = "bambustatus"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1" # Application error context
+gtk = { package = "gtk4", version = "0.11", features = ["v4_12"] } # Native Wayland UI
+ksni = "0.3" # KDE StatusNotifierItem
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] } # Cloud HTTPS
+rumqttc = { version = "0.25", default-features = false, features = ["use-native-tls"] } # MQTT over TLS
+secrecy = "0.10" # Redacted, zeroized access tokens
+serde = { version = "1", features = ["derive"] } # Device metadata
+serde_json = "1" # Partial printer reports
+thiserror = "2" # User-facing connection failures
+tokio = { version = "1", features = ["rt", "macros", "time", "sync", "process", "io-util", "net"] } # Background I/O
