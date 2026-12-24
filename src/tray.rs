@@ -4,10 +4,10 @@ use gtk::{gdk_pixbuf::Pixbuf, gio, glib};
 use ksni::{TrayMethods, menu::StandardItem};
 use tokio::sync::{mpsc::UnboundedSender, watch};
 
-use crate::{APP_ID, cloud::Update};
+use crate::{APP_ID, cloud::Update, status::Status};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum PrintIcon {
+enum PrintIcon {
     Printer,
     Running,
     Finished,
@@ -17,7 +17,7 @@ pub(crate) enum PrintIcon {
 
 impl PrintIcon {
     /// Selects the tray glyph for a firmware state, using the printer for non-job states.
-    pub(crate) fn from_state(state: &str) -> Self {
+    fn from_state(state: &str) -> Self {
         match state {
             "RUNNING" => Self::Running,
             "FINISH" => Self::Finished,
@@ -58,16 +58,41 @@ impl PrintIcon {
     }
 }
 
+/// Icon and formatted estimate for the selected printer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct TrayState {
+    icon: PrintIcon,
+    pub(crate) remaining: Option<String>,
+}
+
+impl From<&Status> for TrayState {
+    fn from(status: &Status) -> Self {
+        Self {
+            icon: PrintIcon::from_state(&status.gcode_state),
+            remaining: status.remaining(),
+        }
+    }
+}
+
+impl Default for TrayState {
+    fn default() -> Self {
+        Self {
+            icon: PrintIcon::Printer,
+            remaining: None,
+        }
+    }
+}
+
 struct Tray {
     sender: UnboundedSender<Update>,
-    state: PrintIcon,
+    state: TrayState,
 }
 
 /// Registers the notifier and forwards changes from the selected printer to Plasma.
-pub(crate) async fn run(sender: UnboundedSender<Update>, mut changes: watch::Receiver<PrintIcon>) {
+pub(crate) async fn run(sender: UnboundedSender<Update>, mut changes: watch::Receiver<TrayState>) {
     let tray = Tray {
         sender: sender.clone(),
-        state: *changes.borrow_and_update(),
+        state: changes.borrow_and_update().clone(),
     };
     let Ok(handle) = tray.spawn().await else {
         let _ = sender.send(Update::Tray(false));
@@ -75,7 +100,7 @@ pub(crate) async fn run(sender: UnboundedSender<Update>, mut changes: watch::Rec
     };
     let _ = sender.send(Update::Tray(true));
     while changes.changed().await.is_ok() {
-        let current = *changes.borrow_and_update();
+        let current = changes.borrow_and_update().clone();
         if handle.update(|tray| tray.state = current).await.is_none() {
             break;
         }
@@ -115,21 +140,27 @@ impl ksni::Tray for Tray {
         "BambuStatus".into()
     }
     fn tool_tip(&self) -> ksni::ToolTip {
+        let label = self.state.icon.description();
+        let description = match &self.state.remaining {
+            Some(time) if label.is_empty() => format!("Restdruckzeit: {time}"),
+            Some(time) => format!("{label} · Restdruckzeit: {time}"),
+            None => label.into(),
+        };
         ksni::ToolTip {
             title: self.title(),
-            description: self.state.description().into(),
+            description,
             ..Default::default()
         }
     }
     fn icon_name(&self) -> String {
-        if tray_icon(self.state).is_some() {
+        if tray_icon(self.state.icon).is_some() {
             String::new()
         } else {
             APP_ID.into()
         }
     }
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        tray_icon(self.state).into_iter().cloned().collect()
+        tray_icon(self.state.icon).into_iter().cloned().collect()
     }
     fn activate(&mut self, _: i32, _: i32) {
         let _ = self.sender.send(Update::Show);
@@ -174,7 +205,7 @@ mod tests {
         let (sender, mut receiver) = mpsc::unbounded_channel();
         let mut tray = Tray {
             sender,
-            state: PrintIcon::Printer,
+            state: TrayState::default(),
         };
         assert_eq!(tray.id(), "bambustatus");
         assert_eq!(tray.title(), "BambuStatus");
@@ -189,11 +220,42 @@ mod tests {
     }
 
     #[test]
+    fn tooltip_tracks_estimates_and_clears_after_completion() {
+        let (sender, _) = mpsc::unbounded_channel();
+        let mut status = Status::default();
+        let mut tray = Tray {
+            sender,
+            state: TrayState::default(),
+        };
+        for (report, text) in [
+            (serde_json::json!({"gcode_state":"RUNNING"}), "Druck läuft"),
+            (
+                serde_json::json!({"mc_remaining_time":80}),
+                "Druck läuft · Restdruckzeit: 1 h 20 min",
+            ),
+            (
+                serde_json::json!({"mc_remaining_time":79}),
+                "Druck läuft · Restdruckzeit: 1 h 19 min",
+            ),
+            (
+                serde_json::json!({"gcode_state":"PAUSE"}),
+                "Pausiert · Restdruckzeit: 1 h 19 min",
+            ),
+            (serde_json::json!({"gcode_state":"FINISH"}), "Druck fertig"),
+            (serde_json::json!({"gcode_state":"RUNNING"}), "Druck läuft"),
+        ] {
+            assert!(status.apply(&report));
+            tray.state = TrayState::from(&status);
+            assert_eq!(tray.tool_tip().description, text);
+        }
+    }
+
+    #[test]
     fn print_states_have_distinct_pixels_and_tooltips() {
         let (sender, _) = mpsc::unbounded_channel();
         let mut tray = Tray {
             sender,
-            state: PrintIcon::Printer,
+            state: TrayState::default(),
         };
         let mut images = std::collections::HashSet::new();
         let printer = tray_icon(PrintIcon::Printer).expect("printer");
@@ -204,7 +266,7 @@ mod tests {
             ("PAUSE", "Pausiert"),
             ("IDLE", ""),
         ] {
-            tray.state = PrintIcon::from_state(state);
+            tray.state.icon = PrintIcon::from_state(state);
             assert_eq!(tray.tool_tip().description, description);
             let icon = tray.icon_pixmap().pop().expect("status pixmap");
             assert_eq!((icon.width, icon.height), (48, 48));
@@ -223,7 +285,7 @@ mod tests {
         let (sender, _) = mpsc::unbounded_channel();
         let tray = Tray {
             sender,
-            state: PrintIcon::Printer,
+            state: TrayState::default(),
         };
         let icons = tray.icon_pixmap();
         let icon = icons.first().expect("embedded printer");

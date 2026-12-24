@@ -45,7 +45,7 @@ fn main() -> Result<()> {
     let minimized = startup_option(&app);
     let (tx, rx) = mpsc::unbounded_channel();
     let (commands, actions) = mpsc::unbounded_channel();
-    let (icon, changes) = watch::channel(tray::PrintIcon::Printer);
+    let (tray_state, changes) = watch::channel(tray::TrayState::default());
     let lan_sender = tx.clone();
     let worker = runtime.handle().clone();
     let updates = std::cell::RefCell::new(Some(rx));
@@ -58,7 +58,7 @@ fn main() -> Result<()> {
                 minimized.get(),
                 commands.clone(),
                 receiver,
-                icon.clone(),
+                tray_state.clone(),
                 move || {
                     handle.spawn(cloud::check_lan(sender.clone()));
                 },

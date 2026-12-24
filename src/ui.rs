@@ -17,7 +17,7 @@ use tokio::sync::{
 use crate::{
     cloud::{Action, LAN, Update},
     status::Status,
-    tray::PrintIcon,
+    tray::TrayState,
 };
 
 fn label(text: &str, style: &str) -> gtk::Label {
@@ -28,7 +28,8 @@ fn label(text: &str, style: &str) -> gtk::Label {
     line
 }
 
-fn render(panel: &Panel, status: &Status) {
+fn render(panel: &Panel, status: &Status, tray: &watch::Sender<TrayState>) {
+    let state = TrayState::from(status);
     while let Some(child) = panel.first_child() {
         panel.remove(&child);
     }
@@ -44,11 +45,20 @@ fn render(panel: &Panel, status: &Status) {
         let value = label(&format!("{percent} %"), "heading");
         value.set_hexpand(true);
         row.append(&value);
-        row.append(&label(&format!("Restzeit  {}", status.remaining()), "body"));
+        row.append(&label(
+            &format!("Restzeit  {}", state.remaining.as_deref().unwrap_or("–")),
+            "body",
+        ));
         panel.append(&row);
         panel.append(&progress);
     }
-    panel.append(&label(&status.temperatures(), "body"));
+    let temperatures = label(&status.temperatures(), "body");
+    temperatures.set_ellipsize(gtk::pango::EllipsizeMode::None);
+    temperatures.set_wrap(true);
+    panel.append(&temperatures);
+    if *tray.borrow() != state {
+        tray.send_replace(state);
+    }
 }
 
 fn login_form(commands: &UnboundedSender<Action>, message: &gtk::Label) -> Panel {
@@ -117,7 +127,7 @@ pub(crate) fn open(
     minimized: bool,
     commands: UnboundedSender<Action>,
     mut updates: UnboundedReceiver<Update>,
-    icon: watch::Sender<PrintIcon>,
+    tray_state: watch::Sender<TrayState>,
     check_lan: impl Fn() + 'static,
 ) {
     let window = gtk::ApplicationWindow::builder()
@@ -207,11 +217,10 @@ pub(crate) fn open(
     let statuses = Rc::new(RefCell::new(Vec::<Status>::new()));
     let cache = statuses.clone();
     let panel = details.clone();
-    let selected_icon = icon.clone();
+    let selected_tray = tray_state.clone();
     select.connect_selected_notify(move |dropdown| {
         if let Some(status) = cache.borrow().get(dropdown.selected() as usize) {
-            render(&panel, status);
-            selected_icon.send_replace(PrintIcon::from_state(&status.gcode_state));
+            render(&panel, status, &selected_tray);
         }
     });
     let printers = RefCell::new(Vec::new());
@@ -250,7 +259,7 @@ pub(crate) fn open(
                 Update::Message(text) => message.set_text(&text),
                 Update::TemporarySession => warning.set_visible(true),
                 Update::SignedOut => {
-                    icon.send_replace(PrintIcon::Printer);
+                    tray_state.send_replace(TrayState::default());
                     warning.set_visible(false);
                     printers.borrow_mut().clear();
                     statuses.borrow_mut().clear();
@@ -277,8 +286,7 @@ pub(crate) fn open(
                         *printers.borrow_mut() = devices;
                     }
                     if let Some(current) = statuses.borrow().get(select.selected() as usize) {
-                        render(&details, current);
-                        icon.send_replace(PrintIcon::from_state(&current.gcode_state));
+                        render(&details, current, &tray_state);
                     }
                 }
                 Update::Report(index, status) => {
@@ -292,10 +300,7 @@ pub(crate) fn open(
                         app.send_notification(Some(&format!("printer-{index}")), &notice);
                     }
                     if index == select.selected() as usize {
-                        render(&details, &status);
-                        if status.gcode_state != previous.gcode_state {
-                            icon.send_replace(PrintIcon::from_state(&status.gcode_state));
-                        }
+                        render(&details, &status, &tray_state);
                     }
                     *previous = status;
                 }
@@ -324,7 +329,7 @@ mod tests {
                 assert_eq!(minimized.get(), expected);
                 let (commands, _actions) = tokio::sync::mpsc::unbounded_channel();
                 let (sender, updates) = tokio::sync::mpsc::unbounded_channel();
-                let (icons, mut current) = watch::channel(PrintIcon::Printer);
+                let (icons, mut current) = watch::channel(TrayState::default());
                 open(app, minimized.get(), commands, updates, icons, || {});
                 let window = app.windows().pop().expect("window");
                 let bar = window.titlebar().expect("header");
@@ -367,19 +372,19 @@ mod tests {
                     sender.send(Update::Devices(devices)).expect("devices");
                     let mut status = Status::default();
                     status.apply(
-                        &json!({"gcode_state":"RUNNING","mc_percent":37,"mc_remaining_time":80}),
+                        &json!({"gcode_state":"RUNNING","mc_percent":37,"mc_remaining_time":80,"chamber_temper":36}),
                     );
-                    sender.send(Update::Report(0, status)).expect("report");
+                    sender.send(Update::Report(0, status.clone())).expect("report");
                     glib::timeout_future(std::time::Duration::from_millis(100)).await;
                     assert!(!form.is_visible());
-                    assert_eq!(*current.borrow_and_update(), PrintIcon::Running);
+                    assert_eq!(current.borrow_and_update().remaining.as_deref(), Some("1 h 20 min"));
+                    assert!(details.last_child().and_downcast::<gtk::Label>().expect("temperatures").text().contains("Kammer 36 °C"));
+                    status.apply(&json!({"mc_remaining_time":79}));
+                    sender.send(Update::Report(0, status.clone())).expect("updated estimate");
+                    glib::timeout_future(std::time::Duration::from_millis(50)).await;
+                    assert_eq!(current.borrow_and_update().remaining.as_deref(), Some("1 h 19 min"));
                     let mut other = Status::default();
-                    for (state, expected_icon) in [
-                        ("PAUSE", PrintIcon::Paused),
-                        ("RUNNING", PrintIcon::Running),
-                        ("FAILED", PrintIcon::Failed),
-                        ("FINISH", PrintIcon::Finished),
-                    ] {
+                    for state in ["PAUSE", "RUNNING", "FAILED", "FINISH"] {
                         other.apply(&json!({"gcode_state":state}));
                         sender
                             .send(Update::Report(1, other.clone()))
@@ -387,9 +392,9 @@ mod tests {
                         glib::timeout_future(std::time::Duration::from_millis(30)).await;
                         assert!(!current.has_changed().expect("unchanged selection"));
                         selector.set_selected(1);
-                        assert_eq!(*current.borrow_and_update(), expected_icon);
+                        assert_eq!(*current.borrow_and_update(), TrayState::from(&other));
                         selector.set_selected(0);
-                        assert_eq!(*current.borrow_and_update(), PrintIcon::Running);
+                        assert_eq!(*current.borrow_and_update(), TrayState::from(&status));
                     }
                     assert_eq!(
                         details
@@ -411,7 +416,7 @@ mod tests {
                     sender.send(Update::SignedOut).expect("logout");
                     glib::timeout_future(std::time::Duration::from_millis(100)).await;
                     assert!(form.is_visible());
-                    assert_eq!(*current.borrow(), PrintIcon::Printer);
+                    assert_eq!(*current.borrow(), TrayState::default());
                     assert!(!details.is_visible());
                     sender.send(Update::Quit).expect("quit");
                 });

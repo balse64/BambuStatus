@@ -2,7 +2,9 @@
 
 Compact Rust and GTK 4 printer monitor for CachyOS, KDE Plasma and Wayland.
 The German interface shows job name, state, progress, time remaining and
-actual nozzle and bed temperatures. The tray keeps the monitor accessible
+measured nozzle, bed and chamber temperatures. Missing readings appear as a dash.
+The tray tooltip shows the selected printer’s remaining print time when available.
+The tray keeps the monitor accessible
 when its window is closed. Choose **Beenden** to stop monitoring.
 
 ## Build and launch

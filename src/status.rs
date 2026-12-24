@@ -18,6 +18,7 @@ pub(crate) struct Status {
     mc_remaining_time: Option<u32>,
     nozzle_temper: Option<f64>,
     bed_temper: Option<f64>,
+    chamber_temper: Option<f64>,
 }
 
 impl Status {
@@ -35,6 +36,11 @@ impl Status {
         let Ok(delta) = Self::deserialize(report) else {
             return false;
         };
+        // The chamber controller packs the target above the measured low 16 bits.
+        let chamber = report
+            .pointer("/device/ctc/info/temp")
+            .and_then(Value::as_u64)
+            .map(|packed| f64::from((packed & 0xffff) as u16));
         let mut updated = Self {
             gcode_state: if delta.gcode_state.is_empty() {
                 self.gcode_state.clone()
@@ -50,11 +56,17 @@ impl Status {
             mc_remaining_time: delta.mc_remaining_time.or(self.mc_remaining_time),
             nozzle_temper: delta.nozzle_temper.or(self.nozzle_temper),
             bed_temper: delta.bed_temper.or(self.bed_temper),
+            chamber_temper: chamber.or(delta.chamber_temper).or(self.chamber_temper),
         };
+        if matches!(
+            updated.gcode_state.as_str(),
+            "IDLE" | "FINISH" | "FAILED" | "OFFLINE"
+        ) {
+            updated.mc_remaining_time = None;
+        }
         if updated.gcode_state == "IDLE" {
             updated.mc_percent = None;
             updated.subtask_name.clear();
-            updated.mc_remaining_time = None;
         }
         if updated == *self {
             return false;
@@ -79,20 +91,23 @@ impl Status {
     }
 
     /// Formats remaining minutes, suppressing stale estimates after a job ends.
-    pub(crate) fn remaining(&self) -> String {
-        match (self.gcode_state.as_str(), self.mc_remaining_time) {
-            ("RUNNING" | "PAUSE" | "PREPARE", Some(m)) => format!("{} h {:02} min", m / 60, m % 60),
-            _ => "–".into(),
+    pub(crate) fn remaining(&self) -> Option<String> {
+        match self.gcode_state.as_str() {
+            "RUNNING" | "PAUSE" | "PREPARE" => self
+                .mc_remaining_time
+                .map(|m| format!("{} h {:02} min", m / 60, m % 60)),
+            _ => None,
         }
     }
 
-    /// Returns measured nozzle and bed temperatures in Celsius.
+    /// Returns measured nozzle, bed and chamber temperatures in Celsius.
     pub(crate) fn temperatures(&self) -> String {
         let temp = |v: Option<f64>| v.map_or_else(|| "–".into(), |n| format!("{n:.0} °C"));
         format!(
-            "Düse  {}     ·     Bett  {}",
+            "Düse {}   ·   Bett {}   ·   Kammer {}",
             temp(self.nozzle_temper),
-            temp(self.bed_temper)
+            temp(self.bed_temper),
+            temp(self.chamber_temper)
         )
     }
 
@@ -123,8 +138,24 @@ mod tests {
         assert!(status.apply(&json!({"nozzle_temper":214.9})));
         assert!(!status.apply(&json!({"command":"push_status"})));
         assert!(!status.apply(&json!({"mc_percent":{}})));
-        assert_eq!(status.temperatures(), "Düse  215 °C     ·     Bett  60 °C");
-        assert_eq!(status.remaining(), "2 h 05 min");
+        assert_eq!(
+            status.temperatures(),
+            "Düse 215 °C   ·   Bett 60 °C   ·   Kammer –"
+        );
+        assert_eq!(status.remaining().as_deref(), Some("2 h 05 min"));
+    }
+
+    #[test]
+    fn chamber_reports_keep_the_measured_temperature_across_deltas() {
+        let mut status = Status::default();
+        assert!(status.apply(&json!({"chamber_temper":34.8})));
+        assert!(status.apply(&json!({"nozzle_temper":215})));
+        assert!(status.temperatures().ends_with("Kammer 35 °C"));
+        let packed = (65_u32 << 16) | 39;
+        assert!(
+            status.apply(&json!({"device":{"ctc":{"info":{"temp":packed}}},"chamber_temper":0}))
+        );
+        assert!(status.temperatures().ends_with("Kammer 39 °C"));
     }
 
     #[test]
@@ -154,10 +185,10 @@ mod tests {
         assert_eq!(status.notice(""), None);
         assert_eq!(status.notice("RUNNING"), Some("Druck fertig"));
         assert_eq!(status.notice("FINISH"), None);
-        assert_eq!(status.remaining(), "–");
+        assert_eq!(status.remaining(), None);
         assert_eq!(
             Status::default().temperatures(),
-            "Düse  –     ·     Bett  –"
+            "Düse –   ·   Bett –   ·   Kammer –"
         );
     }
 }
