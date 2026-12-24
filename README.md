@@ -1,8 +1,10 @@
 # BambuStatus
 
-Native Rust and GTK 4 monitor for Bambu Lab printers on KDE Plasma and Wayland.
-Shows live print progress, remaining time and nozzle, bed and chamber temperatures.
-The tray icon and tooltip follow the selected printer.
+BambuStatus monitors Bambu Lab printers on KDE Plasma and Wayland. The window shows
+print progress and temperatures. Hover over the tray icon for the remaining print time.
+
+**Languages:** English, Deutsch, Français, Italiano, Español. BambuStatus follows
+KDE’s language at startup and falls back to English. Override it anytime in **☰ → Language**.
 
 ## Install on CachyOS
 
@@ -19,7 +21,6 @@ sed "s|^Exec=bambustatus|Exec=\"$HOME/.local/bin/bambustatus\"|" de.bambustatus.
 
 - Run `cargo run --locked` from source or `bambustatus --minimized` after installation.
 - Sign in with an emailed Bambu Cloud code. KDE Wallet stores the token via Secret Service.
-- The app follows the KDE language at startup. Choose **English**, **Deutsch**, **Français**, **Italiano** or **Español** to override it. English is the fallback.
 - In the window menu, enter the printer IP and click **Check LAN** to save it and test TCP port 8883.
   Cloud telemetry works independently. Preferences live in `$XDG_CONFIG_HOME/bambustatus/settings.ini` (default `~/.config/bambustatus/settings.ini`).
 - Close to hide in the tray. Choose **Quit** to exit. Use **Alt+F3** to keep the window on top.
