@@ -1,4 +1,5 @@
-use std::{process::Stdio, time::Duration};
+use crate::i18n::Text;
+use std::{net::IpAddr, process::Stdio, time::Duration};
 
 use reqwest::{Client, Response, StatusCode};
 use rumqttc::{AsyncClient, Event, Incoming, MqttOptions, QoS, TlsConfiguration, Transport};
@@ -13,11 +14,14 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use crate::status::{Printer, Status};
+use crate::{
+    settings::Language,
+    status::{Printer, Status},
+};
 
 const API: &str = "https://api.bambulab.com/v1";
 const KEY: [&str; 2] = ["application", "de.bambustatus.Monitor"];
-pub(crate) const LAN: &str = "192.168.123.149:8883";
+pub(crate) const LAN_PORT: u16 = 8883;
 
 pub(crate) enum Action {
     Code(String),
@@ -27,7 +31,7 @@ pub(crate) enum Action {
 
 pub(crate) enum Update {
     TemporarySession,
-    Message(String),
+    Message(Message),
     Devices(Vec<Printer>),
     Report(usize, Status),
     SignedOut,
@@ -37,20 +41,54 @@ pub(crate) enum Update {
     Lan(bool),
 }
 
-#[derive(Debug, Error)]
-enum Failure {
-    #[error("Bambu Cloud nicht erreichbar. Netzwerk prüfen.")]
+/// A cloud operation failure that can be presented in the selected UI language.
+#[derive(Clone, Copy, Debug, Error)]
+#[error("{}", self.description(Language::English))]
+pub(crate) enum Failure {
     Network,
-    #[error("Anmeldung abgelehnt. Bitte neuen Code anfordern.")]
     Auth,
-    #[error("Unerwartete Antwort von Bambu Cloud.")]
     Format,
-    #[error("KDE Wallet prüfen und libsecret installieren.")]
     Wallet,
-    #[error("Live-Verbindung unterbrochen.")]
     Broker,
-    #[error("Keine Drucker im Konto gefunden.")]
     Empty,
+}
+
+impl Failure {
+    fn description(self, lang: Language) -> &'static str {
+        match self {
+            Self::Network => lang.text(Text::Network),
+            Self::Auth => lang.text(Text::Auth),
+            Self::Format => lang.text(Text::Format),
+            Self::Wallet => lang.text(Text::Wallet),
+            Self::Broker => lang.text(Text::Broker),
+            Self::Empty => lang.text(Text::Empty),
+        }
+    }
+}
+
+/// Keeps feedback translatable while a message is visible.
+#[derive(Clone, Copy)]
+pub(crate) enum Message {
+    Text(Text),
+    Error(Failure),
+    Retry(Failure),
+    ClearFailed(Failure),
+}
+
+impl Message {
+    /// Formats the latest cloud or login message for the selected language.
+    pub(crate) fn localized(self, lang: Language) -> String {
+        match self {
+            Self::Text(key) => lang.text(key).into(),
+            Self::Error(error) => error.description(lang).into(),
+            Self::Retry(error) => format!("{} {}", error.description(lang), lang.text(Text::Retry)),
+            Self::ClearFailed(error) => format!(
+                "{} {}",
+                lang.text(Text::ClearFailed),
+                error.description(lang)
+            ),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -202,7 +240,7 @@ async fn stream(
                     .await
                     .map_err(|_| Failure::Broker)?;
                 if subscribed == devices.len() {
-                    let _ = tx.send(Update::Message("Bambu Cloud verbunden".into()));
+                    let _ = tx.send(Update::Message(Message::Text(Text::Connected)));
                 }
             }
             Event::Incoming(Incoming::Publish(packet)) => {
@@ -251,10 +289,14 @@ async fn login(http: &Client, email: String, code: SecretString) -> Result<Secre
     }
 }
 
-/// Probes the configured LAN socket independently of the active cloud connection.
-pub(crate) async fn check_lan(tx: UnboundedSender<Update>) {
+/// Checks the supplied printer IP on port 8883 and sends the result to the UI.
+pub(crate) async fn check_lan(ip: IpAddr, tx: UnboundedSender<Update>) {
     let reachable = matches!(
-        timeout(Duration::from_secs(3), tokio::net::TcpStream::connect(LAN)).await,
+        timeout(
+            Duration::from_secs(3),
+            tokio::net::TcpStream::connect((ip, LAN_PORT))
+        )
+        .await,
         Ok(Ok(_))
     );
     let _ = tx.send(Update::Lan(reachable));
@@ -266,19 +308,19 @@ pub(crate) async fn run(
     mut rx: UnboundedReceiver<Action>,
     tx: UnboundedSender<Update>,
 ) {
-    let message = |text: String| {
+    let message = |text: Message| {
         let _ = tx.send(Update::Message(text));
     };
     let mut session = match wallet("lookup", None).await {
         Ok(value) => value,
         Err(error) => {
-            message(error.to_string());
+            message(Message::Error(error));
             None
         }
     };
     loop {
         let action = if let Some(token) = &session {
-            message("Drucker werden gesucht …".into());
+            message(Message::Text(Text::Searching));
             tokio::select! {
                 command = rx.recv() => command,
                 result = connect(&http,token,&tx) => {
@@ -286,10 +328,10 @@ pub(crate) async fn run(
                         if matches!(error, Failure::Auth) {
                             session = None;
                             let _ = tx.send(Update::SignedOut);
-                            message(error.to_string());
+                            message(Message::Error(error));
                             continue;
                         }
-                        message(format!("{error} Neuer Versuch in 15 s."));
+                        message(Message::Retry(error));
                     }
                     tokio::select! {
                         command = rx.recv() => command,
@@ -309,8 +351,8 @@ pub(crate) async fn run(
                 )
                 .await
                 {
-                    Ok(_) => message("Code angefordert. Bitte Postfach prüfen.".into()),
-                    Err(error) => message(error.to_string()),
+                    Ok(_) => message(Message::Text(Text::CodeSent)),
+                    Err(error) => message(Message::Error(error)),
                 }
             }
             Some(Action::Login(email, code)) => match login(&http, email, code).await {
@@ -320,14 +362,14 @@ pub(crate) async fn run(
                     }
                     session = Some(token);
                 }
-                Err(error) => message(error.to_string()),
+                Err(error) => message(Message::Error(error)),
             },
             Some(Action::Logout) => {
                 session = None;
                 let _ = tx.send(Update::SignedOut);
                 match wallet("clear", None).await {
-                    Ok(_) => message("Abgemeldet".into()),
-                    Err(error) => message(format!("Lokales Löschen fehlgeschlagen. {error}")),
+                    Ok(_) => message(Message::Text(Text::SignedOut)),
+                    Err(error) => message(Message::ClearFailed(error)),
                 }
             }
             None => break,
@@ -338,6 +380,19 @@ pub(crate) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloud_feedback_can_change_language_after_delivery() {
+        let message = Message::Retry(Failure::Broker);
+        assert_eq!(
+            message.localized(Language::English),
+            "Live connection lost. Retrying in 15 seconds."
+        );
+        assert_eq!(
+            message.localized(Language::German),
+            "Live-Verbindung unterbrochen. Neuer Versuch in 15 s."
+        );
+    }
 
     #[test]
     fn cloud_identity_and_device_metadata() {

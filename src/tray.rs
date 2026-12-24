@@ -1,10 +1,11 @@
+use crate::i18n::Text;
 use std::sync::OnceLock;
 
 use gtk::{gdk_pixbuf::Pixbuf, gio, glib};
 use ksni::{TrayMethods, menu::StandardItem};
 use tokio::sync::{mpsc::UnboundedSender, watch};
 
-use crate::{APP_ID, cloud::Update, status::Status};
+use crate::{APP_ID, cloud::Update, settings::Language, status::Status};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PrintIcon {
@@ -47,13 +48,13 @@ impl PrintIcon {
     }
 
     /// Returns the localized tooltip for the current print state.
-    fn description(self) -> &'static str {
+    fn description(self, lang: Language) -> &'static str {
         match self {
             Self::Printer => "",
-            Self::Running => "Druck läuft",
-            Self::Finished => "Druck fertig",
-            Self::Failed => "Druck fehlgeschlagen",
-            Self::Paused => "Pausiert",
+            Self::Running => lang.text(Text::Printing),
+            Self::Finished => lang.text(Text::Complete),
+            Self::Failed => lang.text(Text::Failed),
+            Self::Paused => lang.text(Text::Paused),
         }
     }
 }
@@ -62,23 +63,26 @@ impl PrintIcon {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TrayState {
     icon: PrintIcon,
+    language: Language,
     pub(crate) remaining: Option<String>,
 }
 
-impl From<&Status> for TrayState {
-    fn from(status: &Status) -> Self {
-        Self {
-            icon: PrintIcon::from_state(&status.gcode_state),
-            remaining: status.remaining(),
-        }
-    }
-}
-
-impl Default for TrayState {
-    fn default() -> Self {
+impl TrayState {
+    /// Returns the neutral tray state for the chosen UI language.
+    pub(crate) fn initial(language: Language) -> Self {
         Self {
             icon: PrintIcon::Printer,
+            language,
             remaining: None,
+        }
+    }
+
+    /// Builds the selected printer's tray state in the chosen language.
+    pub(crate) fn for_printer(status: &Status, language: Language) -> Self {
+        Self {
+            icon: PrintIcon::from_state(&status.gcode_state),
+            language,
+            remaining: status.remaining(),
         }
     }
 }
@@ -140,10 +144,11 @@ impl ksni::Tray for Tray {
         "BambuStatus".into()
     }
     fn tool_tip(&self) -> ksni::ToolTip {
-        let label = self.state.icon.description();
+        let label = self.state.icon.description(self.state.language);
+        let remaining = self.state.language.text(Text::TimeRemaining);
         let description = match &self.state.remaining {
-            Some(time) if label.is_empty() => format!("Restdruckzeit: {time}"),
-            Some(time) => format!("{label} · Restdruckzeit: {time}"),
+            Some(time) if label.is_empty() => format!("{remaining}: {time}"),
+            Some(time) => format!("{label} · {remaining}: {time}"),
             None => label.into(),
         };
         ksni::ToolTip {
@@ -175,7 +180,7 @@ impl ksni::Tray for Tray {
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         vec![
             StandardItem {
-                label: "BambuStatus öffnen".into(),
+                label: self.state.language.text(Text::OpenApp).into(),
                 activate: Box::new(|tray: &mut Self| {
                     let _ = tray.sender.send(Update::Show);
                 }),
@@ -183,7 +188,7 @@ impl ksni::Tray for Tray {
             }
             .into(),
             StandardItem {
-                label: "Beenden".into(),
+                label: self.state.language.text(Text::Quit).into(),
                 activate: Box::new(|tray: &mut Self| {
                     let _ = tray.sender.send(Update::Quit);
                 }),
@@ -205,7 +210,7 @@ mod tests {
         let (sender, mut receiver) = mpsc::unbounded_channel();
         let mut tray = Tray {
             sender,
-            state: TrayState::default(),
+            state: TrayState::initial(Language::German),
         };
         assert_eq!(tray.id(), "bambustatus");
         assert_eq!(tray.title(), "BambuStatus");
@@ -225,7 +230,7 @@ mod tests {
         let mut status = Status::default();
         let mut tray = Tray {
             sender,
-            state: TrayState::default(),
+            state: TrayState::initial(Language::German),
         };
         for (report, text) in [
             (serde_json::json!({"gcode_state":"RUNNING"}), "Druck läuft"),
@@ -245,8 +250,15 @@ mod tests {
             (serde_json::json!({"gcode_state":"RUNNING"}), "Druck läuft"),
         ] {
             assert!(status.apply(&report));
-            tray.state = TrayState::from(&status);
+            tray.state = TrayState::for_printer(&status, Language::German);
             assert_eq!(tray.tool_tip().description, text);
+            if status.remaining().as_deref() == Some("1 h 20 min") {
+                tray.state.language = Language::English;
+                assert_eq!(
+                    tray.tool_tip().description,
+                    "Printing · Time remaining: 1 h 20 min"
+                );
+            }
         }
     }
 
@@ -255,7 +267,7 @@ mod tests {
         let (sender, _) = mpsc::unbounded_channel();
         let mut tray = Tray {
             sender,
-            state: TrayState::default(),
+            state: TrayState::initial(Language::German),
         };
         let mut images = std::collections::HashSet::new();
         let printer = tray_icon(PrintIcon::Printer).expect("printer");
@@ -285,7 +297,7 @@ mod tests {
         let (sender, _) = mpsc::unbounded_channel();
         let tray = Tray {
             sender,
-            state: TrayState::default(),
+            state: TrayState::initial(Language::German),
         };
         let icons = tray.icon_pixmap();
         let icon = icons.first().expect("embedded printer");

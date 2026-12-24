@@ -1,5 +1,8 @@
+use crate::i18n::Text;
 use serde::Deserialize;
 use serde_json::Value;
+
+use crate::settings::Language;
 
 #[derive(Clone, Deserialize, PartialEq)]
 pub(crate) struct Printer {
@@ -76,16 +79,16 @@ impl Status {
     }
 
     /// Returns a localized printer state, retaining unknown firmware states.
-    pub(crate) fn label(&self) -> &str {
+    pub(crate) fn label(&self, lang: Language) -> &str {
         match self.gcode_state.as_str() {
-            "RUNNING" => "Druck läuft",
-            "FINISH" => "Druck fertig",
-            "FAILED" => "Druck fehlgeschlagen",
-            "PAUSE" => "Pausiert",
-            "IDLE" => "Bereit",
-            "OFFLINE" => "Offline",
-            "INIT" | "PREPARE" | "SLICING" => "Vorbereitung",
-            "" => "Warte auf Status …",
+            "RUNNING" => lang.text(Text::Printing),
+            "FINISH" => lang.text(Text::Complete),
+            "FAILED" => lang.text(Text::Failed),
+            "PAUSE" => lang.text(Text::Paused),
+            "IDLE" => lang.text(Text::Ready),
+            "OFFLINE" => lang.text(Text::Offline),
+            "INIT" | "PREPARE" | "SLICING" => lang.text(Text::Preparing),
+            "" => lang.text(Text::Waiting),
             other => other,
         }
     }
@@ -101,24 +104,27 @@ impl Status {
     }
 
     /// Returns measured nozzle, bed and chamber temperatures in Celsius.
-    pub(crate) fn temperatures(&self) -> String {
+    pub(crate) fn temperatures(&self, lang: Language) -> String {
         let temp = |v: Option<f64>| v.map_or_else(|| "–".into(), |n| format!("{n:.0} °C"));
         format!(
-            "Düse {}   ·   Bett {}   ·   Kammer {}",
+            "{} {}   ·   {} {}   ·   {} {}",
+            lang.text(Text::Nozzle),
             temp(self.nozzle_temper),
+            lang.text(Text::Bed),
             temp(self.bed_temper),
+            lang.text(Text::Chamber),
             temp(self.chamber_temper)
         )
     }
 
     /// Returns a desktop notification only on a relevant state transition.
-    pub(crate) fn notice(&self, previous: &str) -> Option<&str> {
+    pub(crate) fn notice(&self, previous: &str, lang: Language) -> Option<&str> {
         if previous.is_empty() || previous == "OFFLINE" || previous == self.gcode_state {
             return None;
         }
         match self.gcode_state.as_str() {
-            "FINISH" | "FAILED" | "PAUSE" => Some(self.label()),
-            "RUNNING" if previous != "PAUSE" => Some("Druck gestartet"),
+            "FINISH" | "FAILED" | "PAUSE" => Some(self.label(lang)),
+            "RUNNING" if previous != "PAUSE" => Some(lang.text(Text::Started)),
             _ => None,
         }
     }
@@ -130,6 +136,21 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn english_job_labels_and_readings() {
+        let mut status = Status::default();
+        status.apply(&json!({"gcode_state":"RUNNING","chamber_temper":35}));
+        assert_eq!(status.label(Language::English), "Printing");
+        assert_eq!(
+            status.notice("IDLE", Language::English),
+            Some("Print started")
+        );
+        assert_eq!(
+            status.temperatures(Language::English),
+            "Nozzle –   ·   Bed –   ·   Chamber 35 °C"
+        );
+    }
+
+    #[test]
     fn partial_reports_preserve_values() {
         let mut status = Status::default();
         assert!(
@@ -139,7 +160,7 @@ mod tests {
         assert!(!status.apply(&json!({"command":"push_status"})));
         assert!(!status.apply(&json!({"mc_percent":{}})));
         assert_eq!(
-            status.temperatures(),
+            status.temperatures(Language::German),
             "Düse 215 °C   ·   Bett 60 °C   ·   Kammer –"
         );
         assert_eq!(status.remaining().as_deref(), Some("2 h 05 min"));
@@ -150,12 +171,20 @@ mod tests {
         let mut status = Status::default();
         assert!(status.apply(&json!({"chamber_temper":34.8})));
         assert!(status.apply(&json!({"nozzle_temper":215})));
-        assert!(status.temperatures().ends_with("Kammer 35 °C"));
+        assert!(
+            status
+                .temperatures(Language::German)
+                .ends_with("Kammer 35 °C")
+        );
         let packed = (65_u32 << 16) | 39;
         assert!(
             status.apply(&json!({"device":{"ctc":{"info":{"temp":packed}}},"chamber_temper":0}))
         );
-        assert!(status.temperatures().ends_with("Kammer 39 °C"));
+        assert!(
+            status
+                .temperatures(Language::German)
+                .ends_with("Kammer 39 °C")
+        );
     }
 
     #[test]
@@ -166,11 +195,11 @@ mod tests {
             online: false,
         };
         let mut status = Status::initial(&printer);
-        assert_eq!(status.label(), "Offline");
+        assert_eq!(status.label(Language::German), "Offline");
         assert!(
             status.apply(&json!({"gcode_state":"RUNNING","subtask_name":"part","mc_percent":15}))
         );
-        assert_eq!(status.notice("OFFLINE"), None);
+        assert_eq!(status.notice("OFFLINE", Language::German), None);
         assert!(status.apply(&json!({"gcode_state":"IDLE"})));
         assert!(status.subtask_name.is_empty());
         assert_eq!(status.mc_percent, None);
@@ -182,12 +211,15 @@ mod tests {
         let status: Status =
             serde_json::from_value(json!({"gcode_state":"FINISH","mc_remaining_time":9}))
                 .expect("state");
-        assert_eq!(status.notice(""), None);
-        assert_eq!(status.notice("RUNNING"), Some("Druck fertig"));
-        assert_eq!(status.notice("FINISH"), None);
+        assert_eq!(status.notice("", Language::German), None);
+        assert_eq!(
+            status.notice("RUNNING", Language::German),
+            Some("Druck fertig")
+        );
+        assert_eq!(status.notice("FINISH", Language::German), None);
         assert_eq!(status.remaining(), None);
         assert_eq!(
-            Status::default().temperatures(),
+            Status::default().temperatures(Language::German),
             "Düse –   ·   Bett –   ·   Kammer –"
         );
     }

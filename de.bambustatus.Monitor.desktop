@@ -3,6 +3,9 @@ Type=Application
 Name=BambuStatus
 Comment=Monitor Bambu Lab printers
 Comment[de]=Druckstatus von Bambu-Lab-Druckern anzeigen
+Comment[fr]=Suivre les impressions des imprimantes Bambu Lab
+Comment[it]=Monitora le stampe delle stampanti Bambu Lab
+Comment[es]=Supervisar las impresiones de impresoras Bambu Lab
 Exec=bambustatus
 Icon=de.bambustatus.Monitor
 Terminal=false
@@ -14,4 +17,7 @@ Actions=Minimized;
 [Desktop Action Minimized]
 Name=Start minimized
 Name[de]=Minimiert starten
+Name[fr]=Démarrer en mode réduit
+Name[it]=Avvia ridotto a icona
+Name[es]=Iniciar minimizado
 Exec=bambustatus --minimized
