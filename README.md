@@ -15,7 +15,8 @@ Debian 13 ships Rust 1.85, so use rustup to install stable Rust.
 
 ```sh
 sudo apt update
-sudo apt install build-essential git pkg-config libgtk-4-dev libssl-dev librsvg2-common libsecret-tools kwallet6 rustup
+sudo apt install build-essential git pkg-config libgtk-4-dev libssl-dev librsvg2-common libsecret-tools kwallet6 rustup libgstreamer-plugins-base1.0-dev \
+  gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav glib-networking
 rustup toolchain install stable
 ```
 
@@ -27,7 +28,7 @@ which is too old for this build.
 Use a current Rust toolchain and install the dependencies.
 
 ```sh
-sudo pacman -S --needed base-devel git pkgconf gtk4 openssl libsecret kwallet
+sudo pacman -S --needed base-devel git pkgconf gtk4 openssl libsecret kwallet gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav glib-networking
 ```
 
 ### Build and install on either distribution
@@ -48,8 +49,13 @@ sed "s|^Exec=bambustatus|Exec=\"$HOME/.local/bin/bambustatus\"|" de.bambustatus.
 
 - Open **BambuStatus** from the Plasma launcher or run `~/.local/bin/bambustatus --minimized`.
 - Sign in with an emailed Bambu Cloud code. KDE Wallet stores the token via Secret Service.
-- In the window menu, enter the printer IP and click **Check LAN** to save it and test TCP port 8883.
-  Cloud telemetry works independently. Preferences live in `$XDG_CONFIG_HOME/bambustatus/settings.ini` (default `~/.config/bambustatus/settings.ini`).
+- Select your printer, open the window menu, enter its IP and LAN access code, then click **Connect via LAN**.
+  KDE Wallet stores the code after the first live report. **Check LAN** tests TCP port 8883.
+- BambuStatus prefers local MQTT, switches to cloud data after a disconnect or 25 seconds of silence,
+  and retries LAN automatically. Reconnect manually after a printer certificate change.
+- On the H2S, enable **LAN Only Liveview** on the printer and expand **Camera** for local video.
+  Hiding the preview stops streaming. Cloud access can stay enabled.
+- Active errors appear below the print status with selectable print and HMS codes.
 - Close to hide in the tray. Choose **Quit** to exit. Use **Alt+F3** to keep the window on top.
 
 ## Verification

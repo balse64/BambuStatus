@@ -37,6 +37,15 @@ fn render(panel: &Panel, status: &Status, tray: &watch::Sender<TrayState>, lang:
         panel.remove(&child);
     }
     panel.append(&label(status.label(lang), "title-2"));
+    let errors = status.errors(lang);
+    if !errors.is_empty() {
+        let line = label(&errors, "warning");
+        line.set_selectable(true);
+        line.set_wrap(true);
+        line.set_max_width_chars(38);
+        line.set_ellipsize(gtk::pango::EllipsizeMode::None);
+        panel.append(&line);
+    }
     if !status.subtask_name.is_empty() {
         panel.append(&label(&status.subtask_name, "dim-label"));
     }
@@ -58,6 +67,14 @@ fn render(panel: &Panel, status: &Status, tray: &watch::Sender<TrayState>, lang:
         ));
         panel.append(&row);
         panel.append(&progress);
+    }
+    let more = status.details(lang);
+    if !more.is_empty() {
+        let line = label(&more, "body");
+        line.set_wrap(true);
+        line.set_ellipsize(gtk::pango::EllipsizeMode::None);
+        line.set_max_width_chars(40);
+        panel.append(&line);
     }
     let temperatures = label(&status.temperatures(lang), "body");
     temperatures.set_ellipsize(gtk::pango::EllipsizeMode::None);
@@ -192,7 +209,24 @@ pub(crate) fn open(
     root.append(&select);
     let details = Panel::new(Vertical, 9);
     root.append(&details);
+    let access = Rc::new(RefCell::new(None::<crate::lan::Access>));
+    let (camera, translate_camera) = crate::camera::preview(access.clone());
+    let compact_size = Cell::new(None);
+    let monitor = window.downgrade();
+    camera.connect_expanded_notify(move |expander| {
+        let Some(window) = monitor.upgrade() else {
+            return;
+        };
+        if expander.is_expanded() {
+            compact_size.set(Some(window.default_size()));
+        } else if let Some((width, height)) = compact_size.take() {
+            window.set_default_size(width, height);
+        }
+    });
+    root.append(&camera);
     root.append(&message);
+    let source = label("", "dim-label");
+    root.append(&source);
     let warning = label("", "warning");
     warning.set_visible(false);
     warning.set_max_width_chars(40);
@@ -251,6 +285,9 @@ pub(crate) fn open(
     let check = gtk::Button::new();
     actions.append(&check);
     let lan_result = label("", "dim-label");
+    lan_result.set_wrap(true);
+    lan_result.set_max_width_chars(32);
+    lan_result.set_ellipsize(gtk::pango::EllipsizeMode::None);
     lan_result.set_visible(false);
     actions.append(&lan_result);
     let save_error = label("", "error");
@@ -275,6 +312,57 @@ pub(crate) fn open(
     pin.set_max_width_chars(32);
     pin.set_xalign(0.0);
     actions.append(&pin);
+    let printers = Rc::new(RefCell::new(Vec::<crate::status::Printer>::new()));
+    let code = gtk::PasswordEntry::builder().show_peek_icon(true).build();
+    let pair = gtk::Button::new();
+    let forget = gtk::Button::new();
+    actions.append(&code);
+    actions.append(&pair);
+    actions.append(&forget);
+    code.connect_activate(glib::clone!(
+        #[weak]
+        pair,
+        move |_| pair.emit_clicked()
+    ));
+    pair.connect_clicked({
+        let printers = printers.clone();
+        let select = select.clone();
+        let field = ip.clone();
+        let password = code.clone();
+        let commands = commands.clone();
+        let result = lan_result.clone();
+        let language = language.clone();
+        let preferences = preferences.clone();
+        let save = save.clone();
+        move |_| {
+            let lang = language.get();
+            result.set_visible(true);
+            let Ok(ip) = field.text().trim().parse::<IpAddr>() else {
+                result.set_text(lang.text(Text::InvalidIp));
+                return;
+            };
+            let Some(device) = printers.borrow().get(select.selected() as usize).cloned() else {
+                result.set_text(lang.text(Text::Waiting));
+                return;
+            };
+            let value = password.text();
+            if value.trim().is_empty() {
+                result.set_text(lang.text(Text::Access));
+                return;
+            }
+            save(Settings {
+                ip,
+                ..preferences.get()
+            });
+            result.set_text(lang.text(Text::Checking));
+            let _ = commands.send(Action::Pair(ip, device, value.trim().into()));
+            password.set_text("");
+        }
+    });
+    let reset = commands.clone();
+    forget.connect_clicked(move |_| {
+        let _ = reset.send(Action::Disable);
+    });
     let logout = gtk::Button::new();
     logout.connect_clicked(move |_| {
         let _ = commands.send(Action::Logout);
@@ -303,7 +391,47 @@ pub(crate) fn open(
             render(&panel, status, &selected_tray, selected_language.get());
         }
     });
+    let refresh = {
+        let access = access.clone();
+        let printers = printers.clone();
+        let select = select.clone();
+        let camera = camera.clone();
+        let source = source.clone();
+        let statuses = statuses.clone();
+        let language = language.clone();
+        let message = message.clone();
+        let last = last.clone();
+        move || {
+            let index = select.selected() as usize;
+            let paired = access.borrow().as_ref().is_some_and(|a| {
+                printers
+                    .borrow()
+                    .get(index)
+                    .is_some_and(|p| p.dev_id == a.printer.dev_id)
+            });
+            if !paired {
+                camera.set_expanded(false);
+            }
+            camera.set_visible(paired);
+            let connected = matches!(last.get(), Message::Text(Text::Connected));
+            let data = statuses.borrow();
+            let current = data.get(index);
+            message.set_visible(!connected && !current.is_some_and(|s| s.local));
+            source.set_visible(current.is_some_and(|s| s.local || connected));
+            source.set_text(match current {
+                Some(s) if s.local => "● LAN",
+                Some(s) if !s.gcode_state.is_empty() && s.gcode_state != "OFFLINE" => {
+                    "● Bambu Cloud"
+                }
+                Some(_) => language.get().text(Text::Waiting),
+                None => "",
+            });
+        }
+    };
+    let on_selection = refresh.clone();
+    select.connect_selected_notify(move |_| on_selection());
     let localize = {
+        let refresh = refresh.clone();
         let details = details.clone();
         let select = select.clone();
         let statuses = statuses.clone();
@@ -313,6 +441,11 @@ pub(crate) fn open(
         let check = check.clone();
         move |lang: Language| {
             translate_login(lang);
+            translate_camera(lang);
+            code.set_placeholder_text(Some(lang.text(Text::Access)));
+            pair.set_label(lang.text(Text::Pair));
+            forget.set_label(lang.text(Text::Disable));
+            refresh();
             message.set_text(&last.get().localized(lang));
             warning.set_text(lang.text(Text::Temporary));
             language_label.set_text(lang.text(Text::Language));
@@ -388,7 +521,7 @@ pub(crate) fn open(
             check_lan(ip);
         }
     });
-    let printers = RefCell::new(Vec::new());
+
     let tray = Rc::new(Cell::new(false));
     let available = tray.clone();
     window.connect_close_request(move |win| {
@@ -404,7 +537,34 @@ pub(crate) fn open(
     }
     let app = app.clone();
     glib::spawn_future_local(async move {
+        let mut cloud = Vec::<Status>::new();
+        let mut local = None::<(String, Status)>;
         while let Some(update) = updates.recv().await {
+            let update = match update {
+                Update::Local(id, report) => {
+                    local = report.map(|status| (id.clone(), status));
+                    let index = printers.borrow().iter().position(|p| p.dev_id == id);
+                    let Some(index) = index else { continue };
+                    let Some(status) = local
+                        .as_ref()
+                        .map(|(_, status)| status.clone())
+                        .or_else(|| cloud.get(index).cloned())
+                    else {
+                        continue;
+                    };
+                    Update::Report(index, status)
+                }
+                Update::Report(index, status) => {
+                    if let Some(slot) = cloud.get_mut(index) {
+                        *slot = status.clone();
+                    }
+                    if statuses.borrow().get(index).is_some_and(|s| s.local) {
+                        continue;
+                    }
+                    Update::Report(index, status)
+                }
+                other => other,
+            };
             match update {
                 Update::Tray(ready) => {
                     tray.set(ready);
@@ -428,12 +588,45 @@ pub(crate) fn open(
                     });
                     lan_result.set_visible(true);
                 }
+                Update::Local(..) => unreachable!(),
+                Update::Pairing(key) => {
+                    lan_result.set_visible(true);
+                    lan_result.set_text(language.get().text(key));
+                }
+                Update::Camera(config) => {
+                    camera.set_expanded(false);
+                    if let Some(a) = &config {
+                        lan_result.set_visible(true);
+                        lan_result.set_text(language.get().text(Text::Local));
+                        if printers.borrow().is_empty() {
+                            let model = gtk::StringList::new(&[&a.printer.name]);
+                            *printers.borrow_mut() = vec![a.printer.clone()];
+                            *statuses.borrow_mut() = vec![Status::default()];
+                            cloud = vec![Status::default()];
+                            select.set_model(Some(&model));
+                            select.set_selected(0);
+                            select.set_visible(true);
+                            form.set_visible(false);
+                            details.set_visible(true);
+                        }
+                    } else {
+                        lan_result.set_visible(false);
+                    }
+                    access.replace(config);
+                }
                 Update::Message(text) => feedback(text),
                 Update::TemporarySession => warning.set_visible(true),
-                Update::SignedOut => {
+                Update::CloudExpired if local.is_some() => {
+                    form.set_visible(true);
+                    cloud.fill(Status::default());
+                }
+                Update::CloudExpired | Update::SignedOut => {
                     tray_state.send_replace(TrayState::initial(language.get()));
                     warning.set_visible(false);
                     printers.borrow_mut().clear();
+                    cloud.clear();
+                    local = None;
+                    access.take();
                     statuses.borrow_mut().clear();
                     select.set_model(None::<&gio::ListModel>);
                     select.set_visible(false);
@@ -449,7 +642,14 @@ pub(crate) fn open(
                         for printer in &devices {
                             model.append(&printer.name);
                         }
-                        *statuses.borrow_mut() = devices.iter().map(Status::initial).collect();
+                        cloud = devices.iter().map(Status::initial).collect();
+                        let mut display = cloud.clone();
+                        if let Some((id, status)) = &local
+                            && let Some(index) = devices.iter().position(|d| d.dev_id == *id)
+                        {
+                            display[index] = status.clone();
+                        }
+                        *statuses.borrow_mut() = display;
                         select.set_model(Some(&model));
                         select.set_selected(
                             devices.iter().position(|d| d.online).unwrap_or_default() as u32,
@@ -477,6 +677,7 @@ pub(crate) fn open(
                     *previous = status;
                 }
             }
+            refresh();
         }
     });
 }
@@ -513,7 +714,7 @@ mod tests {
             let expected = args.len() == 2;
             app.connect_activate(move |app| {
                 assert_eq!(minimized.get(), expected);
-                let (commands, _actions) = tokio::sync::mpsc::unbounded_channel();
+                let (commands, _commands_rx) = tokio::sync::mpsc::unbounded_channel();
                 let (sender, updates) = tokio::sync::mpsc::unbounded_channel();
                 let (tray_changes, mut current) = watch::channel(TrayState::initial(Language::German));
                 let prefs = Startup {
@@ -590,7 +791,33 @@ mod tests {
                     glib::timeout_future(std::time::Duration::from_millis(100)).await;
                     assert!(!form.is_visible());
                     assert_eq!(current.borrow_and_update().remaining.as_deref(), Some("1 h 20 min"));
-                    assert!(details.last_child().and_downcast::<gtk::Label>().expect("temperatures").text().contains("Kammer 36 °C"));
+                    assert!(details.last_child().and_downcast::<gtk::Label>().expect("temperatures").text().contains("Kammer\u{a0}36\u{202f}°C"));
+                    let mut sample = Status::default();
+                    sample.apply(&json!({"nozzle_temper":140,"bed_temper":55,"chamber_temper":30}));
+                    let temperatures = details.last_child().and_downcast::<gtk::Label>().expect("temperatures");
+                    let layout = temperatures.create_pango_layout(Some(&sample.temperatures(Language::English)));
+                    layout.set_width((345 - 32) * gtk::pango::SCALE);
+                    assert_eq!(layout.line_count(), 1, "temperature row at compact width");
+                    let camera = details.next_sibling().and_downcast::<gtk::Expander>().expect("camera");
+                    camera.set_visible(true);
+                    glib::timeout_future(std::time::Duration::from_millis(100)).await;
+                    let compact = (window.width(), window.height());
+                    camera.set_expanded(true);
+                    glib::timeout_future(std::time::Duration::from_millis(200)).await;
+                    let picture = camera.child().and_then(|panel| panel.first_child())
+                        .and_downcast::<gtk::Picture>().expect("preview");
+                    let pixels = glib::Bytes::from_owned(vec![0u8; 720 * 405 * 3]);
+                    let frame = gtk::gdk::MemoryTexture::new(
+                        720, 405, gtk::gdk::MemoryFormat::R8g8b8, &pixels, 720 * 3,
+                    );
+                    picture.set_paintable(Some(&frame));
+                    glib::timeout_future(std::time::Duration::from_millis(100)).await;
+                    assert!(picture.width() >= 720 && picture.height() >= 405);
+                    assert!(window.width() > compact.0 && window.height() >= compact.1 + 250);
+                    camera.set_expanded(false);
+                    glib::timeout_future(std::time::Duration::from_millis(200)).await;
+                    assert_eq!((window.width(), window.height()), compact);
+                    camera.set_visible(false);
                     for (index, title, printing, chamber, lang) in [
                         (1, "Language", "Printing", "Chamber", Language::English),
                         (3, "Langue", "Impression en cours", "Chambre", Language::French),
@@ -612,6 +839,17 @@ mod tests {
                     sender.send(Update::Report(0, status.clone())).expect("updated estimate");
                     glib::timeout_future(std::time::Duration::from_millis(50)).await;
                     assert_eq!(current.borrow_and_update().remaining.as_deref(), Some("1 h 19 min"));
+                    let mut local=status.clone();
+                    local.local=true;
+                    local.apply(&json!({"mc_remaining_time":60}));
+                    sender.send(Update::Local("P1S".into(),Some(local))).expect("LAN");
+                    status.apply(&json!({"mc_remaining_time":78}));
+                    sender.send(Update::Report(0,status.clone())).expect("cloud cache");
+                    glib::timeout_future(std::time::Duration::from_millis(50)).await;
+                    assert_eq!(current.borrow_and_update().remaining.as_deref(),Some("1 h 00 min"));
+                    sender.send(Update::Local("P1S".into(),None)).expect("fallback");
+                    glib::timeout_future(std::time::Duration::from_millis(50)).await;
+                    assert_eq!(current.borrow_and_update().remaining.as_deref(),Some("1 h 18 min"));
                     let mut other = Status::default();
                     for state in ["PAUSE", "RUNNING", "FAILED", "FINISH"] {
                         other.apply(&json!({"gcode_state":state}));

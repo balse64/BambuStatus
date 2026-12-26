@@ -20,13 +20,15 @@ use crate::{
 };
 
 const API: &str = "https://api.bambulab.com/v1";
-const KEY: [&str; 2] = ["application", "de.bambustatus.Monitor"];
+const KEY: &str = crate::APP_ID;
 pub(crate) const LAN_PORT: u16 = 8883;
 
 pub(crate) enum Action {
     Code(String),
     Login(String, SecretString),
     Logout,
+    Pair(IpAddr, Printer, SecretString),
+    Disable,
 }
 
 pub(crate) enum Update {
@@ -35,10 +37,14 @@ pub(crate) enum Update {
     Devices(Vec<Printer>),
     Report(usize, Status),
     SignedOut,
+    CloudExpired,
     Tray(bool),
     Show,
     Quit,
     Lan(bool),
+    Local(String, Option<Status>),
+    Pairing(Text),
+    Camera(Option<crate::lan::Access>),
 }
 
 /// A cloud operation failure that can be presented in the selected UI language.
@@ -139,8 +145,10 @@ fn username(profile: &Value) -> Result<String, Failure> {
     Ok(format!("u_{number}"))
 }
 
-// Only stdin carries the token. Never expose it in process arguments or diagnostics.
-async fn wallet(
+/// Looks up, stores or clears a Secret Service entry. Credentials travel through stdin.
+/// Returns the lookup value or a wallet error if the operation fails.
+pub(crate) async fn wallet(
+    key: &str,
     operation: &str,
     token: Option<&SecretString>,
 ) -> Result<Option<SecretString>, Failure> {
@@ -150,7 +158,7 @@ async fn wallet(
         command.arg("--label=BambuStatus");
     }
     let mut child = command
-        .args(KEY)
+        .args(["application", key])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -304,14 +312,29 @@ pub(crate) async fn check_lan(ip: IpAddr, tx: UnboundedSender<Update>) {
 
 /// Runs the cloud session until the UI closes its command channel.
 pub(crate) async fn run(
+    ip: IpAddr,
     http: Client,
     mut rx: UnboundedReceiver<Action>,
     tx: UnboundedSender<Update>,
 ) {
+    let (lan, actions) = tokio::sync::mpsc::unbounded_channel();
+    let local = crate::lan::run(ip, actions, tx.clone());
+    tokio::select! {
+        () = local => {},
+        () = account(http, &mut rx, tx, lan) => {},
+    }
+}
+
+async fn account(
+    http: Client,
+    rx: &mut UnboundedReceiver<Action>,
+    tx: UnboundedSender<Update>,
+    lan: UnboundedSender<Option<crate::lan::Access>>,
+) {
     let message = |text: Message| {
         let _ = tx.send(Update::Message(text));
     };
-    let mut session = match wallet("lookup", None).await {
+    let mut session = match wallet(KEY, "lookup", None).await {
         Ok(value) => value,
         Err(error) => {
             message(Message::Error(error));
@@ -319,28 +342,45 @@ pub(crate) async fn run(
         }
     };
     loop {
-        let action = if let Some(token) = &session {
+        let cloud = async {
+            let Some(token) = &session else {
+                return std::future::pending().await;
+            };
             message(Message::Text(Text::Searching));
-            tokio::select! {
-                command = rx.recv() => command,
-                result = connect(&http,token,&tx) => {
-                    if let Err(error) = result {
-                        if matches!(error, Failure::Auth) {
-                            session = None;
-                            let _ = tx.send(Update::SignedOut);
-                            message(Message::Error(error));
-                            continue;
+            connect(&http, token, &tx).await
+        };
+        let action = {
+            tokio::pin!(cloud);
+            loop {
+                tokio::select! {
+                    command = rx.recv() => match command {
+                        Some(Action::Pair(ip, device, code)) => {
+                            let _ = lan.send(Some(crate::lan::Access::new(ip,device,code)));
                         }
-                        message(Message::Retry(error));
-                    }
-                    tokio::select! {
-                        command = rx.recv() => command,
-                        () = sleep(Duration::from_secs(15)) => continue,
-                    }
+                        Some(Action::Disable) => { let _=lan.send(None); }
+                        other => break Ok(other),
+                    },
+                    result = &mut cloud => break Err(result),
                 }
             }
-        } else {
-            rx.recv().await
+        };
+        let action = match action {
+            Ok(command) => command,
+            Err(Err(Failure::Auth)) => {
+                session = None;
+                let _ = tx.send(Update::CloudExpired);
+                message(Message::Error(Failure::Auth));
+                continue;
+            }
+            Err(result) => {
+                if let Err(error) = result {
+                    message(Message::Retry(error));
+                }
+                tokio::select! {
+                    command=rx.recv()=>command,
+                    ()=sleep(Duration::from_secs(15))=>continue,
+                }
+            }
         };
         match action {
             Some(Action::Code(email)) => {
@@ -357,17 +397,24 @@ pub(crate) async fn run(
             }
             Some(Action::Login(email, code)) => match login(&http, email, code).await {
                 Ok(token) => {
-                    if wallet("store", Some(&token)).await.is_err() {
+                    if wallet(KEY, "store", Some(&token)).await.is_err() {
                         let _ = tx.send(Update::TemporarySession);
                     }
                     session = Some(token);
                 }
                 Err(error) => message(Message::Error(error)),
             },
+            Some(Action::Pair(ip, device, code)) => {
+                let _ = lan.send(Some(crate::lan::Access::new(ip, device, code)));
+            }
+            Some(Action::Disable) => {
+                let _ = lan.send(None);
+            }
             Some(Action::Logout) => {
+                let _ = lan.send(None);
                 session = None;
                 let _ = tx.send(Update::SignedOut);
-                match wallet("clear", None).await {
+                match wallet(KEY, "clear", None).await {
                     Ok(_) => message(Message::Text(Text::SignedOut)),
                     Err(error) => message(Message::ClearFailed(error)),
                 }

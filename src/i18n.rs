@@ -25,6 +25,31 @@ macro_rules! messages {
 }
 
 messages! {
+    PrinterError => ["Printer message","Druckermeldung","Message de l’imprimante","Messaggio della stampante","Mensaje de la impresora"],
+    CutFailed => ["Filament cutting failed","Filamentschnitt fehlgeschlagen","Échec de coupe du filament","Taglio del filamento fallito","Error al cortar el filamento"],
+    Rejected => ["MQTT command rejected","MQTT-Befehl abgelehnt","Commande MQTT refusée","Comando MQTT rifiutato","Comando MQTT rechazado"],
+    CutterTravel => ["Cutter travel too long · XY steps may be lost","Schneidweg zu lang · XY-Schrittverlust möglich","Course de coupe excessive · Perte de pas XY possible","Corsa di taglio eccessiva · Possibile perdita di passi XY","Recorrido de corte excesivo · Posible pérdida de pasos XY"],
+    Access => ["LAN access code","LAN-Zugriffscode","Code d’accès LAN","Codice di accesso LAN","Código de acceso LAN"],
+    Pair => ["Connect via LAN","Über LAN verbinden","Connexion LAN","Connetti via LAN","Conectar por LAN"],
+    Disable => ["Forget LAN access","LAN-Zugang löschen","Oublier l’accès LAN","Rimuovi accesso LAN","Olvidar acceso LAN"],
+    Local => ["Connected via LAN","Über LAN verbunden","Connecté via LAN","Connesso via LAN","Conectado por LAN"],
+    LanFailed => ["Check IP, printer and access code","IP, Drucker und Zugriffscode prüfen","Vérifiez l’IP, l’imprimante et le code","Verifica IP, stampante e codice","Comprueba IP, impresora y código"],
+    Layer => ["Layer","Schicht","Couche","Strato","Capa"],
+    FinishTime => ["End","Ende","Fin","Fine","Fin"],
+    Camera => ["Camera","Kamera","Caméra","Videocamera","Cámara"],
+    Liveview => ["Enable LAN Only Liveview on the printer","LAN Only Liveview am Drucker aktivieren","Activez LAN Only Liveview sur l’imprimante","Attiva LAN Only Liveview sulla stampante","Activa LAN Only Liveview en la impresora"],
+    Level => ["Bed levelling","Bettnivellierung","Nivellement du plateau","Livellamento del piano","Nivelación de la cama"],
+    Heat => ["Heating nozzle","Düse aufheizen","Chauffage de la buse","Riscaldamento ugello","Calentando boquilla"],
+    HeatBed => ["Heating bed","Druckbett aufheizen","Chauffage du plateau","Riscaldamento piano","Calentando cama"],
+    Clean => ["Cleaning nozzle","Düse reinigen","Nettoyage de la buse","Pulizia ugello","Limpieza de boquilla"],
+    Calibrate => ["Calibration","Kalibrierung","Étalonnage","Calibrazione","Calibración"],
+    ChangeFilament => ["Changing filament","Filamentwechsel","Changement de filament","Cambio filamento","Cambio de filamento"],
+    NoFilament => ["Out of filament","Filament leer","Filament épuisé","Filamento esaurito","Sin filamento"],
+    Scanning => ["Scanning bed","Druckbett scannen","Analyse du plateau","Scansione del piano","Escaneando cama"],
+    FirstLayer => ["Checking first layer","Erste Schicht prüfen","Contrôle de la première couche","Verifica primo strato","Comprobando primera capa"],
+    Homing => ["Homing","Referenzfahrt","Retour à l’origine","Ritorno all’origine","Buscando origen"],
+    Phase => ["Phase","Phase","Phase","Fase","Fase"],
+
     Offline => ["Offline", "Offline", "Hors ligne", "Offline", "Sin conexión"],
     Printing => [
         "Printing",

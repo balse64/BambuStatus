@@ -1,5 +1,7 @@
+mod camera;
 mod cloud;
 mod i18n;
+mod lan;
 mod settings;
 mod status;
 mod tray;
@@ -81,7 +83,7 @@ fn main() -> Result<()> {
     std::thread::spawn(move || {
         runtime.block_on(async move {
             tokio::spawn(tray::run(tx.clone(), changes));
-            cloud::run(http, actions, tx).await;
+            cloud::run(settings.ip, http, actions, tx).await;
         })
     });
     let _ = app.run();
