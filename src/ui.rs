@@ -225,7 +225,7 @@ pub(crate) fn open(
     });
     root.append(&camera);
     root.append(&message);
-    let source = label("", "dim-label");
+    let source = label("", "body");
     root.append(&source);
     let warning = label("", "warning");
     warning.set_visible(false);
@@ -416,16 +416,28 @@ pub(crate) fn open(
             let connected = matches!(last.get(), Message::Text(Text::Connected));
             let data = statuses.borrow();
             let current = data.get(index);
-            message.set_visible(!connected && !current.is_some_and(|s| s.local));
-            source.set_visible(current.is_some_and(|s| s.local || connected));
-            source.set_text(match current {
-                Some(s) if s.local => "● LAN",
-                Some(s) if !s.gcode_state.is_empty() && s.gcode_state != "OFFLINE" => {
-                    "● Bambu Cloud"
-                }
-                Some(_) => language.get().text(Text::Waiting),
-                None => "",
-            });
+
+            let active = r##"<span foreground="#27ae60">●</span>"##;
+            let inactive = r##"<span alpha="55%">○</span>"##;
+            let via_lan = current.is_some_and(|s| s.local);
+            message.set_visible(!connected && !via_lan);
+            let via_cloud = connected
+                && current.is_some_and(|s| {
+                    !s.local && !s.gcode_state.is_empty() && s.gcode_state != "OFFLINE"
+                });
+            let indicator = |used| if used { active } else { inactive };
+            let mut line = format!(
+                "{} LAN     {} Cloud",
+                indicator(via_lan),
+                indicator(via_cloud)
+            );
+            if connected && !via_cloud && !via_lan && current.is_some() {
+                line.push_str("   ");
+                line.push_str(&glib::markup_escape_text(
+                    language.get().text(Text::Waiting),
+                ));
+            }
+            source.set_markup(&line);
         }
     };
     let on_selection = refresh.clone();
@@ -783,6 +795,7 @@ mod tests {
                         })
                         .collect();
                     sender.send(Update::Devices(devices)).expect("devices");
+                    sender.send(Update::Message(Message::Text(Text::Connected))).expect("cloud connected");
                     let mut status = Status::default();
                     status.apply(
                         &json!({"gcode_state":"RUNNING","mc_percent":37,"mc_remaining_time":80,"chamber_temper":36}),
@@ -799,6 +812,10 @@ mod tests {
                     layout.set_width((345 - 32) * gtk::pango::SCALE);
                     assert_eq!(layout.line_count(), 1, "temperature row at compact width");
                     let camera = details.next_sibling().and_downcast::<gtk::Expander>().expect("camera");
+                    let source = camera.next_sibling().and_then(|line|line.next_sibling())
+                        .and_downcast::<gtk::Label>().expect("source");
+                    assert!(source.is_visible());
+                    assert_eq!(source.text(), "○ LAN     ● Cloud");
                     camera.set_visible(true);
                     glib::timeout_future(std::time::Duration::from_millis(100)).await;
                     let compact = (window.width(), window.height());
@@ -847,9 +864,11 @@ mod tests {
                     sender.send(Update::Report(0,status.clone())).expect("cloud cache");
                     glib::timeout_future(std::time::Duration::from_millis(50)).await;
                     assert_eq!(current.borrow_and_update().remaining.as_deref(),Some("1 h 00 min"));
+                    assert_eq!(source.text(), "● LAN     ○ Cloud");
                     sender.send(Update::Local("P1S".into(),None)).expect("fallback");
                     glib::timeout_future(std::time::Duration::from_millis(50)).await;
                     assert_eq!(current.borrow_and_update().remaining.as_deref(),Some("1 h 18 min"));
+                    assert_eq!(source.text(), "○ LAN     ● Cloud");
                     let mut other = Status::default();
                     for state in ["PAUSE", "RUNNING", "FAILED", "FINISH"] {
                         other.apply(&json!({"gcode_state":state}));
